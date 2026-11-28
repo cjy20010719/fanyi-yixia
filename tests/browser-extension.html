@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Webpage bilingual layout regression</title>
+<style>
+  body { font: 16px/1.5 system-ui; }
+  .controls { display: flex; gap: 8px; }
+  .pill { display: flex; align-items: center; height: 40px; width: 160px; border-radius: 20px; background: #eee; }
+  .clipped { height: 24px; overflow: hidden; }
+  .clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+</style>
+<main>
+  <h1>Article heading<span hidden>Hidden tooltip</span></h1>
+  <div class="controls">
+    <button class="pill"><div>Subscribed</div></button>
+    <a href="#" class="pill"><div>Community</div></a>
+    <div role="button" class="pill"><div>Subscribe</div></div>
+  </div>
+  <div class="pill" id="flex">Compact flex label</div>
+  <div class="clipped" id="clip">Clipped label</div>
+  <div class="clamped" id="clamp">A two-line label whose height must remain unchanged.</div>
+  <p id="paragraph">Read <a href="#">the original link</a> and use <code>Translator.create()</code>.</p>
+  <p id="break">First line<br>Second line</p>
+  <ul><li id="list">Parent list item<ul><li>Nested item</li></ul></li></ul>
+  <aside id="note">Keep this note beside its original paragraph.</aside>
+  <p lang="zh">这段中文保持原样。</p>
+  <a href="#">Standalone navigation link</a>
+</main>
+<pre id="result">RUNNING</pre>
+<script>
+  const checks = [];
+  const assert = (condition, label) => { if (!condition) throw new Error(label); checks.push(label); };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  window.Translator = { availability: async () => "available", create: async () => ({ translate: async text => "译：" + text, destroy() {} }) };
+  window.LanguageDetector = { create: async () => ({
+    detect: async text => [{ detectedLanguage: /\p{Script=Han}/u.test(text) ? "zh" : "en", confidence: 0.99 }], destroy() {}
+  }) };
+</script>
+<script src="../BrowserExtension/page.js"></script>
+<script>
+  (async () => {
+    try {
+      const api = window.__fanyiBilingualPage;
+      const original = document.querySelector("main").textContent;
+      const controls = document.querySelector(".controls");
+      const controlLayout = () => {
+        const box = controls.getBoundingClientRect();
+        return { width: box.width, height: box.height, children: [...controls.children].map(child => {
+          const rect = child.getBoundingClientRect();
+          return [rect.x - box.x, rect.y - box.y, rect.width, rect.height];
+        }) };
+      };
+      const bounds = controlLayout();
+      const metadata = document.createElement('div');metadata.className='controls';
+      metadata.innerHTML='<span>140K</span> · <span>5d ago</span> | <span>11h</span> | <span>2M views</span> | <span>Nov 26, 2026</span> | <span>2026-11-26</span> | <span>3:17 AM</span> | <span>Views</span>';
+      const dateRow=document.createElement('p');dateRow.textContent='3:17 PM · Nov 26, 2026';
+      document.querySelector('main').append(dateRow);
+      document.querySelector('main').append(metadata);
+      await api.start({ language: "en", scope: "all" });
+      await wait(600);
+      assert(metadata.textContent === '14万 · 5天前 | 11小时前 | 200万次观看 | 2026年11月26日 | 2026年11月26日 | 03:17 | 次观看', 'counts, relative timestamps and dates localized without losing separators');
+      assert(dateRow.textContent==='15:17 · 2026年11月26日' && !dateRow.querySelector('[data-fanyi-translation]'), 'combined AM/PM and date row localized in place');
+      assert(!document.querySelector('[data-fanyi-translation="panel"]'), "no floating panel in webpage");
+      assert(!controls.querySelector("[data-fanyi-translation]"), "controls receive no extra layout elements");
+      assert(controls.querySelector("a").textContent === "译：Community", "community label translated in place");
+      assert(controls.querySelector("button").textContent === "译：Subscribed", "native button label translated in place");
+      assert(controls.querySelector('[role=button]').textContent === "译：Subscribe", "ARIA button label translated in place");
+      assert(JSON.stringify(bounds) === JSON.stringify(controlLayout()), "relative control positions and dimensions preserved");
+      for (const id of ["flex", "clip", "clamp"]) assert(!document.querySelector(`#${id} [data-fanyi-translation]`), `${id} layout protected`);
+      assert(document.querySelector("#clip").textContent === "译：Clipped label", "height constrained text translated without expanding its container");
+      assert(document.querySelector("h1 [data-fanyi-translation]").textContent === "译：Article heading", "hidden heading text excluded");
+      assert(document.querySelector("#paragraph [data-fanyi-translation]").textContent === "译：Read the original link and use Translator.create().", "paragraph retains inline links and code");
+      assert(document.querySelector("#paragraph a").textContent === "the original link", "original link preserved");
+      assert(document.querySelector("#break span").textContent === "译：First line\nSecond line", "source line break preserved");
+      assert(document.querySelector("#list").children[0].hasAttribute("data-fanyi-translation"), "list translation precedes nested list");
+      assert(document.querySelector("#note span").textContent === "译：Keep this note beside its original paragraph.", "callout remains in its own location");
+      const extra = document.createElement("p"); extra.textContent = "Loaded later"; document.querySelector("main").append(extra);
+      await wait(650);
+      assert(extra.querySelector("span")?.textContent === "译：Loaded later", "new content translated after popup closes");
+      extra.firstChild.nodeValue = "Updated paragraph"; await wait(650);
+      assert(extra.querySelectorAll("span").length === 1 && extra.querySelector("span").textContent === "译：Updated paragraph", "changed source replaces old translation");
+      controls.querySelector("a div").firstChild.nodeValue = "New community"; await wait(650);
+      assert(controls.querySelector("a").textContent === "译：New community", "website changes to inline labels are translated again");
+      api.reset(); extra.remove();
+      assert(metadata.textContent === '140K · 5d ago | 11h | 2M views | Nov 26, 2026 | 2026-11-26 | 3:17 AM | Views', 'original numeric/date metadata restored exactly');metadata.remove();
+      assert(dateRow.textContent==='3:17 PM · Nov 26, 2026', 'combined date/time restored exactly');dateRow.remove();
+      assert(!document.querySelector("[data-fanyi-translation]"), "reset removes all inserted translations");
+      assert(document.querySelector("main").textContent === original.replace("Community", "New community"), "original content restored while preserving website updates");
+      const feed = document.createElement("section");
+      feed.innerHTML = '<article id="image-post"><img alt="Image only post"></article>' +
+        '<article id="second-post">Post label<div style="display:flex"><span>Second post body must not be skipped.</span></div></article>' +
+        '<article id="third-post"><div data-testid="tweetText" lang="en">Thanks Ron. My greatest privilege is working with talented people.</div>' +
+        '<a href="#quoted-post" id="quoted-card"><div id="quote-author">Ron Baron</div><p id="quote-body">Watching an engineer is like watching a great player.</p></a></article>';
+      document.querySelector("main").append(feed);
+      await api.start({ language: "en", scope: "main" }); await wait(650);
+      assert(document.querySelector('#second-post div span').textContent === '译：Second post body must not be skipped.', "all feed articles scanned despite first image-only article");
+      assert(document.querySelector('#third-post [data-testid=tweetText] [data-fanyi-translation]')?.textContent.includes('My greatest privilege'), "post after first article gets bilingual translation");
+      assert(document.querySelector('#quote-author').textContent === '译：Ron Baron', "quoted-card author stays separate from post body");
+      assert(document.querySelector('#quote-body [data-fanyi-translation]')?.textContent === '译：Watching an engineer is like watching a great player.', "quoted post body translated without merging author label");
+      assert(document.querySelector('#quoted-card').getAttribute('href') === '#quoted-post', "quoted card destination unchanged");
+      const compactPost=document.createElement('article');compactPost.style.overflow='hidden';compactPost.innerHTML='<div data-testid="tweetText">Would be nice to afford one of those wagons.</div><button>Reply to this post</button>';feed.append(compactPost);await wait(650);
+      assert(compactPost.querySelector('[data-testid=tweetText] [data-fanyi-translation]')?.textContent==='译：Would be nice to afford one of those wagons.','short overflow-hidden post keeps translation with its text above action buttons');
+      assert(!compactPost.nextElementSibling?.matches('[data-fanyi-translation]'),'post translation never escapes entire card');
+      const laterPost = document.createElement('article');laterPost.innerHTML = '<p>Loaded while scrolling the feed.</p>';feed.append(laterPost);await wait(650);
+      assert(laterPost.querySelector('p span')?.textContent === '译：Loaded while scrolling the feed.', "later feed posts translated automatically");
+      const recycled = document.createElement('article');recycled.style.display='none';recycled.innerHTML='<p>Hidden feed row becomes visible.</p>';feed.append(recycled);await wait(650);
+      recycled.style.display='block';await wait(650);
+      assert(recycled.querySelector('p span')?.textContent === '译：Hidden feed row becomes visible.', "existing feed row translated when made visible");
+      api.reset();
+      assert(document.querySelector('#quote-author').textContent === 'Ron Baron' && !feed.querySelector('[data-fanyi-translation]'), "feed and quoted-card originals restored");
+      feed.remove();
+      const comments = document.createElement('section');
+      comments.innerHTML = '<ytd-comment-view-model style="display:block"><div style="display:flex;flex-direction:column"><h3><a href="#author">@ExampleHandle</a></h3><ytd-text-inline-expander class="clamped"><yt-attributed-string id="content-text" style="display:block"><span>Wow, your explanation is excellent. <a href="#inline">Keep this original link.</a></span></yt-attributed-string></ytd-text-inline-expander><button>Reply</button></div></ytd-comment-view-model>';
+      document.querySelector('main').append(comments);
+      const comment = comments.querySelector('#content-text');
+      const commentText = comment.textContent;
+      await api.start({scope:'main'}); await wait(650);
+      assert(comment.textContent === commentText, 'YouTube comment source survives clamped and flex ancestors');
+      assert(comments.querySelector('ytd-text-inline-expander').nextElementSibling?.textContent === '译：' + commentText, 'comment translation appears below expander outside clipped source');
+      assert(comment.querySelector('a').getAttribute('href') === '#inline' && comment.querySelector('a').textContent === 'Keep this original link.', 'comment inline links remain unchanged');
+      assert(comments.querySelector('h3').textContent === '@ExampleHandle', 'comment username is never duplicated or translated');
+      comment.querySelector('span').firstChild.nodeValue='Updated comment with original link. ';await wait(650);
+      assert(comments.querySelectorAll('[data-fanyi-translation]').length === 1 && comments.querySelector('[data-fanyi-translation]').textContent.includes('Updated comment'), 'updated comments replace only their translation');
+      api.reset();assert(!comments.querySelector('[data-fanyi-translation]') && comment.textContent.startsWith('Updated comment'), 'comment reset preserves website updates');comments.remove();
+      const videoMeta=document.createElement('ytd-watch-metadata');
+      videoMeta.innerHTML='<h1 style="display:flex"><yt-formatted-string>Video title must retain its original wording.</yt-formatted-string></h1><ytd-text-inline-expander class="clamped"><yt-attributed-string id="attributed-snippet-text">Video description must retain its original wording.</yt-attributed-string></ytd-text-inline-expander><div class="clamped"><p>Ordinary article prose inside a clamped container.</p></div><div class="clamped" id="long-summary">A long summary from another website must keep all of its original words even when its custom layout limits how many lines can be shown.</div><div id="long-flex" style="display:flex">A long paragraph from another website can use a flex layout and still needs to keep the source alongside its translation.</div>';
+      document.querySelector('main').append(videoMeta);
+      await api.start();await wait(650);
+      assert(videoMeta.querySelector('h1').textContent==='Video title must retain its original wording.'&&videoMeta.querySelector('h1').nextElementSibling.textContent==='译：Video title must retain its original wording.', 'video title retains source even with flex layout');
+      assert(videoMeta.querySelector('#attributed-snippet-text').textContent==='Video description must retain its original wording.'&&videoMeta.querySelector('ytd-text-inline-expander').nextElementSibling.textContent==='译：Video description must retain its original wording.', 'video description retains source outside clamped translation');
+      assert(videoMeta.querySelector('p').textContent==='Ordinary article prose inside a clamped container.'&&videoMeta.querySelector('div.clamped').nextElementSibling?.textContent==='译：Ordinary article prose inside a clamped container.', 'ordinary clipped reading content remains bilingual');
+      assert(videoMeta.querySelector('#long-summary').textContent.startsWith('A long summary')&&!videoMeta.querySelector('#long-summary').textContent.includes('译：')&&videoMeta.querySelector('#long-summary').nextElementSibling?.textContent.startsWith('译：A long summary'),'unmarked long summaries on other sites keep source outside line clamp');
+      assert(videoMeta.querySelector('#long-flex').textContent.startsWith('A long paragraph')&&videoMeta.querySelector('#long-flex').nextElementSibling?.textContent.startsWith('译：A long paragraph'),'long flex prose gets translation below instead of replacing or sharing a row');
+      api.reset();videoMeta.remove();
+      const defaultCreate = Translator.create;
+      const pairs=[];
+      Translator.create=async ({sourceLanguage,targetLanguage})=>({destroy(){},translate:async text=>{pairs.push([sourceLanguage,targetLanguage,text]);return '译：'+text;}});
+      const defaultDetectorCreate=LanguageDetector.create;
+      LanguageDetector.create=async()=>({destroy(){},detect:async text=>[{detectedLanguage:text.includes('Bonjour')?'fr':text.includes('Hola')?'es':text.includes('Merhaba')?'tr':/\p{Script=Han}/u.test(text)?'zh':'en',confidence:0.99}]});
+      const mixed=document.createElement('section');mixed.lang='zh';mixed.innerHTML='<p>Bonjour, bienvenue dans notre communauté.</p><p>Hola, esta explicación es muy interesante.</p><p>Merhaba, bu açıklama çok güzel.</p><p>この説明はとてもわかりやすいです。</p><p>이 설명은 정말 이해하기 쉬워요.</p><p>这段中文保持原样。</p>';
+      document.querySelector('main').append(mixed);
+      await api.start();await wait(650);
+      assert(['fr','es','tr','ja','ko'].every(source=>pairs.some(pair=>pair[0]===source&&pair[1]==='zh')), 'mixed languages detected per paragraph despite Chinese page container');
+      assert(mixed.lastElementChild.textContent==='这段中文保持原样。', 'already-target-language source is left alone');
+      api.reset();pairs.length=0;
+      await api.start({targetLanguage:'en'});await wait(650);
+      assert(pairs.some(pair=>pair[0]==='zh'&&pair[1]==='en'), 'Chinese content can translate into selected English target');
+      assert(!pairs.some(pair=>pair[0]==='en'&&pair[1]==='en'), 'same-language pair is never requested');
+      assert(mixed.querySelector('[data-fanyi-translation]')?.lang==='en','inserted translations declare selected target language');
+      api.reset();mixed.remove();
+      const article=document.createElement('article');
+      article.innerHTML='<h2>Independent article heading</h2><p id="article-copy">An article with <em>emphasis</em>, <a href="#reference">a reference</a>, and original formatting.</p><table><tbody><tr><th>Feature</th><td>Available on desktop</td></tr></tbody></table><pre><code>const originalCode = true;</code></pre><div contenteditable="true">Never translate the editor draft.</div><svg><title>Keep vector artwork intact</title></svg>';
+      document.querySelector('main').append(article);
+      const sourceArticle=article.querySelector('#article-copy').innerHTML;
+      await api.start({targetLanguage:'zh'});await wait(650);
+      assert(article.querySelector('#article-copy').firstChild.nodeValue==='An article with ' && article.querySelector('em').textContent==='emphasis', 'article source and inline emphasis remain intact');
+      assert(article.querySelector('td [data-fanyi-translation]')?.textContent==='译：Available on desktop', 'documentation table cell keeps source and adds translation');
+      assert(article.querySelector('pre').textContent==='const originalCode = true;' && article.querySelector('[contenteditable]').textContent==='Never translate the editor draft.', 'code blocks and editable drafts remain untouched');
+      assert(article.querySelector('svg title').textContent==='Keep vector artwork intact', 'SVG artwork labels are not modified');
+      api.reset();assert(article.querySelector('#article-copy').innerHTML===sourceArticle,'article markup restored exactly after reset');article.remove();
+      const retryCreate=Translator.create;
+      let frenchReady=false;
+      Translator.create=async options=>{
+        if(options.sourceLanguage==='fr'&&!frenchReady)throw new DOMException('gesture needed','NotAllowedError');
+        return retryCreate(options);
+      };
+      const french=document.createElement('p');french.textContent='Bonjour, bienvenue dans notre communauté.';document.querySelector('main').append(french);
+      await api.start({targetLanguage:'zh'});await wait(650);
+      assert(api.getState().needsPreparation&&!french.querySelector('[data-fanyi-translation]')&&french.textContent.startsWith('Bonjour'), 'missing language pack preserves source and exposes preparation action');
+      frenchReady=true;await api.start();await wait(650);
+      assert(french.querySelector('[data-fanyi-translation]')?.textContent.startsWith('译：Bonjour')&&!api.getState().needsPreparation, 'preparation click retries missing language pair without replacing originals');
+      api.reset();french.remove();Translator.create=retryCreate;
+      Translator.create=defaultCreate;LanguageDetector.create=defaultDetectorCreate;
+      await api.start({ targetLanguage: "zh", scope: "main" });
+      const portal = document.createElement("div"); portal.setAttribute("role", "dialog");
+      portal.innerHTML = '<h2>Description</h2><p>Channel description loaded outside the main page.</p><div role="dialog"><p>Nested dialog content.</p></div>';
+      document.body.append(portal); await wait(650);
+      assert(portal.querySelector("h2 span")?.textContent === "译：Description", "late portal dialog included in main scope");
+      assert(portal.querySelector("p span")?.textContent === "译：Channel description loaded outside the main page.", "dialog body translated outside main element");
+      assert(portal.querySelector('[role=dialog] p').querySelectorAll("span").length === 1, "nested overlays translated only once");
+      const hiddenDialog = document.createElement("div"); hiddenDialog.setAttribute("role", "dialog"); hiddenDialog.style.display = "none";
+      hiddenDialog.innerHTML = '<p>Prebuilt popup opened later.</p>'; document.body.append(hiddenDialog); await wait(650);
+      assert(!hiddenDialog.querySelector("span"), "closed prebuilt dialog remains untouched");
+      hiddenDialog.style.display = "block"; await wait(650);
+      assert(hiddenDialog.querySelector("p span")?.textContent === "译：Prebuilt popup opened later.", "style visibility change triggers translation");
+      api.reset();
+      assert(!portal.querySelector("[data-fanyi-translation]") && !hiddenDialog.querySelector("[data-fanyi-translation]"), "reset cleans portal translations");
+      portal.remove(); hiddenDialog.remove();
+      let resolveModel, destroyed = false;
+      Translator.create = () => new Promise(resolve => { resolveModel = resolve; });
+      const pending = api.start({ language: "en" }); api.reset();
+      resolveModel({ destroy() { destroyed = true; }, translate: async () => "stale" }); await pending;
+      assert(destroyed && !document.querySelector("[data-fanyi-translation]"), "cancelled model cannot insert stale text");
+      let transientAttempts=0;
+      const faults=document.createElement('section');faults.innerHTML='<p id="transient">Temporary engine problem.</p><p id="bad">One untranslatable paragraph.</p><p id="after-bad">A later paragraph must still translate.</p>';document.querySelector('main').append(faults);
+      Translator.create = async () => ({ destroy() {}, translate: async text => {
+        if(text==='Temporary engine problem.'&&transientAttempts++===0)throw new DOMException('generic failure','UnknownError');
+        if(text==='One untranslatable paragraph.')throw Error('offline');
+        return '译：'+text;
+      } });
+      await api.start({ targetLanguage: "zh" });
+      assert(faults.querySelector('#transient [data-fanyi-translation]')?.textContent==='译：Temporary engine problem.'&&transientAttempts===2,'transient engine failure retried once with fresh translator');
+      assert(faults.querySelector('#bad').textContent==='One untranslatable paragraph.'&&faults.querySelector('#after-bad [data-fanyi-translation]')?.textContent==='译：A later paragraph must still translate.', 'single paragraph failure preserves source and does not interrupt later content');
+      assert(api.getState().message.includes('暂未完成'), 'individual failure remains visible in popup state');
+      api.reset();
+      faults.remove();
+      Translator.create=defaultCreate;
+      await api.start({targetLanguage:'zh'});
+      delete window.__fanyiBilingualPage;
+      await new Promise((resolve,reject)=>{const reload=document.createElement('script');reload.src='../BrowserExtension/page.js';reload.onload=resolve;reload.onerror=reject;document.body.append(reload);});
+      const upgraded=window.__fanyiBilingualPage;
+      assert(!api.getState().active&&!document.querySelector('[data-fanyi-translation]'),'new isolated context stops old session and removes its translations');
+      await upgraded.start();await wait(650);
+      assert(document.querySelector('#paragraph').querySelectorAll('[data-fanyi-translation]').length===1,'extension reload leaves exactly one translation per paragraph');
+      upgraded.reset();
+      document.querySelector("#result").textContent = "PASS: " + checks.join("; ");
+    } catch (error) { document.querySelector("#result").textContent = "FAIL: " + error.message; }
+  })();
+</script>
+</html>
