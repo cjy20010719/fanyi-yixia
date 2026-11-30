@@ -4,7 +4,7 @@
 <title>Webpage bilingual layout regression</title>
 <style>
   body { font: 16px/1.5 system-ui; }
-  .controls { display: flex; gap: 8px; }
+  .controls { display: flex; gap: 8px; width: max-content; }
   .pill { display: flex; align-items: center; height: 40px; width: 160px; border-radius: 20px; background: #eee; }
   .clipped { height: 24px; overflow: hidden; }
   .clamped { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -132,6 +132,29 @@
       assert(videoMeta.querySelector('#long-summary').textContent.startsWith('A long summary')&&!videoMeta.querySelector('#long-summary').textContent.includes('译：')&&videoMeta.querySelector('#long-summary').nextElementSibling?.textContent.startsWith('译：A long summary'),'unmarked long summaries on other sites keep source outside line clamp');
       assert(videoMeta.querySelector('#long-flex').textContent.startsWith('A long paragraph')&&videoMeta.querySelector('#long-flex').nextElementSibling?.textContent.startsWith('译：A long paragraph'),'long flex prose gets translation below instead of replacing or sharing a row');
       api.reset();videoMeta.remove();
+      const sidebar = document.createElement('section');
+      sidebar.style.cssText='height:320px;max-height:320px;overflow:hidden;display:flex;flex-direction:column';
+      sidebar.innerHTML='<div style="overflow-y:scroll"><div id="comment-row" style="display:flex;flex-direction:column">' +
+        '<div data-e2e="comment-username-1"><a href="#tiktok-author"><p>OG_nana</p></a></div>' +
+        '<span data-e2e="comment-level-1"><span>i have seen this long before the introduction of AI</span></span>' +
+        '<div><span>4h</span><button>Reply</button></div></div>' +
+        '<div style="display:flex;flex-direction:column"><span data-e2e="comment-level-2" class="clamped"><span>Nope! These small birds actually do take out parasites from animals and are accustomed to helping them.</span> <a href="#comment-link">Read more.</a></span><button>Reply</button></div>' +
+        '<div><span data-e2e="comment-level-1"><span>bu gerçek mi</span></span></div>' +
+        '<div id="generic-comment">A comment on another website, inside a scrollable panel with a clipped outer viewport.</div></div>';
+      document.querySelector('main').append(sidebar);
+      const commentSources=[...sidebar.querySelectorAll('[data-e2e^="comment-level-"]')];
+      const originalComments=commentSources.map(source=>source.innerHTML);
+      await api.start({targetLanguage:'zh',scope:'main'});await wait(650);
+      assert(commentSources.every(source=>source.nextElementSibling?.textContent==='译：'+source.textContent), 'short, long and reply TikTok comments translated directly below their own source');
+      assert(commentSources.every((source,index)=>source.innerHTML===originalComments[index]), 'TikTok comment text and inline links retain original markup');
+      assert(sidebar.querySelector('[data-e2e="comment-username-1"]').textContent==='OG_nana', 'TikTok author stays separate and untranslated');
+      assert(sidebar.querySelector('#generic-comment [data-fanyi-translation]')?.textContent.startsWith('译：A comment on another website'), 'generic reading block stays inside its scrollable panel');
+      assert(!sidebar.nextElementSibling?.matches('[data-fanyi-translation]'), 'comment translations never escape clipped sidebar');
+      const laterComment=document.createElement('div');laterComment.innerHTML='<span data-e2e="comment-level-2">New reply loaded after opening the thread.</span>';sidebar.firstChild.append(laterComment);await wait(650);
+      assert(laterComment.querySelector('[data-fanyi-translation]')?.textContent==='译：New reply loaded after opening the thread.', 'dynamically loaded TikTok replies translated automatically');
+      commentSources[0].firstChild.firstChild.nodeValue='Recycled comment now shows a different message.';await wait(650);
+      assert(sidebar.querySelector('#comment-row').querySelectorAll('[data-fanyi-translation]').length===1&&commentSources[0].nextElementSibling.textContent==='译：Recycled comment now shows a different message.', 'recycled TikTok comment replaces only its own translation');
+      api.reset();assert(!sidebar.querySelector('[data-fanyi-translation]')&&commentSources[0].textContent==='Recycled comment now shows a different message.', 'TikTok reset removes translations and preserves updated source');sidebar.remove();
       const defaultCreate = Translator.create;
       const pairs=[];
       Translator.create=async ({sourceLanguage,targetLanguage})=>({destroy(){},translate:async text=>{pairs.push([sourceLanguage,targetLanguage,text]);return '译：'+text;}});

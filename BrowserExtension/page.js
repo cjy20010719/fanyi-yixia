@@ -1,6 +1,6 @@
 (() => {
   const instanceKey = "__fanyiBilingualPage";
-  const apiVersion = 7;
+  const apiVersion = 8;
   if (globalThis[instanceKey]?.version === apiVersion) return;
   // Chrome can retain old content-script tasks across an extension reload while replacing
   // their isolated global object. A document event reaches those tasks so they can abort.
@@ -13,13 +13,15 @@
   // Remove page overlays left by the earlier floating-panel implementation.
   for (const old of document.querySelectorAll("[data-fanyi-translation]")) old.remove();
   const marker = "data-fanyi-translation";
-  const commentSelector = "ytd-comment-view-model #content-text,ytd-comment-renderer #content-text";
+  const tiktokCommentSelector = '[data-e2e="comment-level-1"],[data-e2e="comment-level-2"]';
+  const commentSelector = "ytd-comment-view-model #content-text,ytd-comment-renderer #content-text," + tiktokCommentSelector;
+  const commentAuthorSelector = '[data-e2e="comment-username-1"],[data-e2e="comment-username-2"]';
   const readingSelector = commentSelector + ",ytd-watch-metadata h1,ytd-watch-metadata #attributed-snippet-text";
   const proseSelector = "h1,h2,h3,h4,h5,h6,p,blockquote,[role=paragraph],[data-testid=tweetText]," + readingSelector;
   const blockSelector = "h1,h2,h3,h4,h5,h6,p,li,dt,dd,figcaption,blockquote,td,th,div,section,article,main,header,footer,aside,nav,figure,summary,[role=paragraph]," + readingSelector;
-  const excluded = "form,button,pre,script,style,textarea,input,select,summary,[contenteditable],[hidden],[aria-hidden=true],[role=navigation],[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox],[role=slider]";
+  const excluded = "form,button,pre,script,style,textarea,input,select,summary,[contenteditable],[hidden],[aria-hidden=true],[role=navigation],[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox],[role=slider]," + commentAuthorSelector;
   const languages = ["zh", "zh-Hant", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "vi", "th", "ar", "bg", "bn", "cs", "da", "el", "fi", "he", "hi", "hr", "hu", "id", "kn", "lt", "mr", "nl", "no", "pl", "ro", "sk", "sl", "sv", "ta", "te", "tr", "uk"];
-  const textExcluded = "form,pre,script,style,textarea,input,select,svg,math,[contenteditable],[hidden],[aria-hidden=true],[role=textbox]";
+  const textExcluded = "form,pre,script,style,textarea,input,select,svg,math,[contenteditable],[hidden],[aria-hidden=true],[role=textbox]," + commentAuthorSelector;
   const controls = "button,a,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=link],summary";
   const overlaySelector = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true],[popover]:popover-open,tp-yt-paper-dialog,yt-dialog-view-model,ytd-engagement-panel-section-list-renderer[visibility=ENGAGEMENT_PANEL_VISIBILITY_EXPANDED]";
   const supported = typeof globalThis.Translator?.create === "function" && typeof globalThis.LanguageDetector?.create === "function";
@@ -119,12 +121,14 @@
     if (element.closest("a,[role=link]") && !prose) return false;
     const style = getComputedStyle(element);
     if (style.visibility !== "visible" || !element.getClientRects().length) return false;
-    // Comments are reading content even inside YouTube's clamped expander.
+    // Comments remain reading content inside clamped expanders and clipped sidebars.
     if (prose) return true;
     if (/^(inline-)?(flex|grid)$/.test(style.display)) return false;
     // Do not force a second paragraph into text that the site deliberately clamps or clips.
     for (let container = element; container && container !== document.body; container = container.parentElement) {
       const layout = getComputedStyle(container);
+      // An outer panel may clip the viewport while its inner scroller still lays out text normally.
+      if (container !== element && /^(auto|scroll)$/.test(layout.overflowY)) break;
       const clamp = parseInt(layout.webkitLineClamp, 10);
       if (clamp > 0 || ((layout.overflowY === "hidden" || layout.overflowY === "clip") &&
           (layout.maxHeight !== "none" || (container.clientHeight < 100 && layout.height !== "auto")))) return false;
@@ -310,6 +314,7 @@
           // Never carry a paragraph's translation beyond its post/card or interactive boundary.
           if (container !== element && container.matches("article,[role=article],main,[role=main],[data-testid=cellInnerDiv],a,[role=link]")) break;
           const layout = getComputedStyle(container);
+          if (container !== element && /^(auto|scroll)$/.test(layout.overflowY)) break;
           if (parseInt(layout.webkitLineClamp, 10) > 0 || (/^(hidden|clip)$/.test(layout.overflowY) &&
               layout.maxHeight !== "none")) { clipping = container; break; }
         }

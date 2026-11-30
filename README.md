@@ -2,7 +2,7 @@
 
 macOS 划词、截图与输入翻译应用，支持 macOS 13 及以上版本，提供 Apple Silicon 与 Intel 通用安装包。
 
-[下载 v1.0.0 安装包](https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.0/Yi-1.0.0-universal.dmg) · [发布页面与校验文件](https://github.com/cjy20010719/fanyi-yixia/releases) · [下载 Chrome 网页双语扩展](https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.0/FanyiYixia-WebBilingual-0.1.4.zip)
+[下载 v1.0.0 安装包](https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.0/Yi-1.0.0-universal.dmg) · [发布页面与校验文件](https://github.com/cjy20010719/fanyi-yixia/releases) · [下载 Chrome 网页双语扩展](https://github.com/cjy20010719/fanyi-yixia/releases/download/web-bilingual-v0.1.5/FanyiYixia-WebBilingual-0.1.5.zip)
 
 ## 安装
 
