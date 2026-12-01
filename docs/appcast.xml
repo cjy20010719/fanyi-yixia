@@ -6,6 +6,32 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <link>https://github.com/cjy20010719/fanyi-yixia</link>
     <description>翻译一下 macOS updates</description>
     <item>
+      <title>翻译一下 1.0.2</title>
+      <pubDate>Tue, 01 Dec 2026 11:58:53 GMT</pubDate>
+      <sparkle:version>104</sparkle:version>
+      <sparkle:shortVersionString>1.0.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <description>## Mac 应用 1.0.2（构建 104）
+
+应用现在会记住「自动划词」开关。关闭后重新启动或登录 Mac，仍可用快捷键手动翻译选中文字和截图。
+
+## Chrome 网页双语扩展 0.1.6
+
+- 网页上有未完成的段落时，可以只重试这些段落，已经显示的译文留在原位。面板分别提示语种识别失败、需要语言包和本机不支持的语种。
+- 目标语言和翻译范围保存在本机，新标签页及快捷键翻译沿用上次选择。新增译文下划线开关，切换后当前页面的译文会立即更新。
+- 改善短评论的语种识别，展开折叠内容后自动补译。修复部分固定高度卡片里长译文被裁切或盖住按钮的问题。
+
+## 下载与更新
+
+Mac 用户可在应用菜单中点击「检查更新…」，或下载 [通用版 DMG](https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.2/Yi-1.0.2-universal.dmg)。支持 macOS 13 及以上版本，包含 Apple Silicon 和 Intel 架构。
+
+Chrome 用户请单独下载 [网页双语扩展 0.1.6](https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.2/FanyiYixia-WebBilingual-0.1.6.zip)。已安装旧扩展的用户，请用解压后的文件替换原先加载的 BrowserExtension 目录内容，再到 `chrome://extensions` 点击「重新加载」并刷新网页。首次安装时开启开发者模式，点击「加载未打包的扩展程序」并选择该目录。
+
+应用使用本地临时签名。如果 macOS 提示需要权限，请按应用内提示重新授权。下载文件的 SHA-256 校验值见本次发布的 SHA256SUMS.txt。
+</description>
+      <enclosure sparkle:edSignature="0wUOTyzu6KzSf9uMgcxVgW4GcGgLpQ74T/ifmMVNAs9IYc5sYDO323dvzs19ryNUwZM//F11tLZ5WJ/40pNiBw==" url="https://github.com/cjy20010719/fanyi-yixia/releases/download/v1.0.2/Yi-1.0.2-universal.zip" length="1523739" type="application/octet-stream"></enclosure>
+    </item>
+    <item>
       <title>翻译一下 1.0.0</title>
       <pubDate>Sat, 28 Nov 2026 09:49:19 GMT</pubDate>
       <sparkle:version>103</sparkle:version>
@@ -38,6 +64,6 @@ Google、有道公共网页版接口仍可能限流或变更；Chrome 本机翻�
     </item>
   </channel>
 </rss><!-- sparkle-signatures:
-edSignature: FU6lj+RdwH8eIkJz1cM4k+aCqy0o1xHcp25Ztzf/lC0m2+PHi+7/QUwIpV4nSFRnBx5yzNY7d62hJ4bO5w8ICA==
-length: 3526
+edSignature: ES5++YJJDTzPDgw3m624W6panHuuUwH1SHRJW5BeUpBUW2IByJAJxWo2c2SxfuUVV+alnlCMWyjuA6/CArY/BQ==
+length: 5776
 -->
