@@ -1,10 +1,12 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import "../Sources/ShortcutPreferences.h"
 
 // No system registrations, user preferences or visible windows are changed.
 static NSMutableDictionary<NSValue *,NSDictionary *> *ActiveKeys;
 static UInt32 BlockedCode=UINT32_MAX,BlockedModifiers=0;
+static BOOL SelectionTrusted=YES;
 static NSUInteger NextReference=1;
 static OSStatus FakeRegister(UInt32 code,UInt32 flags,EventHotKeyID identifier,EventTargetRef target,OptionBits options,EventHotKeyRef *output) {
     if(code==BlockedCode && flags==BlockedModifiers) return eventHotKeyExistsErr;
@@ -46,6 +48,7 @@ static OSStatus FakeUnregister(EventHotKeyRef reference) { [ActiveKeys removeObj
 @end
 #define RegisterEventHotKey FakeRegister
 #define UnregisterEventHotKey FakeUnregister
+#define AXIsProcessTrusted() SelectionTrusted
 #define NSUserDefaults ShortcutDefaults
 #define YiShortcutPreferencesController HiddenShortcutPreferencesController
 #define main YiApplicationMain
@@ -55,6 +58,7 @@ static OSStatus FakeUnregister(EventHotKeyRef reference) { [ActiveKeys removeObj
 #undef NSUserDefaults
 #undef RegisterEventHotKey
 #undef UnregisterEventHotKey
+#undef AXIsProcessTrusted
 
 @interface ShortcutDelegateProbe : AppDelegate
 @property NSUInteger captures;
@@ -63,6 +67,7 @@ static OSStatus FakeUnregister(EventHotKeyRef reference) { [ActiveKeys removeObj
 @property NSUInteger cancellations;
 @property NSUInteger dismissals;
 @property NSUInteger automaticToggles;
+@property NSUInteger permissionPrompts;
 @end
 @implementation ShortcutDelegateProbe
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {}
@@ -73,6 +78,8 @@ static OSStatus FakeUnregister(EventHotKeyRef reference) { [ActiveKeys removeObj
 - (void)dismissStatusMenu {self.dismissals++;}
 - (void)updatePermission {self.pauseItem.state=self.started && self.enabled ? NSControlStateValueOn : NSControlStateValueOff;}
 - (void)updateStatusIcon {}
+- (BOOL)onlineEnabled {return [ShortcutDefaults.standardUserDefaults boolForKey:@"onlineTranslationAccepted"];}
+- (void)openPermissions:(id)sender {self.permissionPrompts++;}
 - (void)toggle:(id)sender {self.automaticToggles++;[super toggle:sender];}
 @end
 static void Check(BOOL ok,const char *message){if(!ok){fprintf(stderr,"FAIL: %s\n",message);exit(1);}}
@@ -106,10 +113,43 @@ int main(void){@autoreleasepool{
     NSUInteger cancellations=delegate.cancellations;[delegate handle:Key(kVK_ANSI_D,NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagCapsLock)];Check(delegate.cancellations==cancellations,"configured shortcuts must not be mistaken for translation cancellation");[delegate handle:Key(kVK_ANSI_S,NSEventModifierFlagOption)];Check(delegate.cancellations==cancellations+1,"replaced defaults must no longer bypass ordinary keyboard handling");
     for(UInt32 value=1;value<=5;value++)Check(SendHotkey(delegate,value,'Trns')==(value<=4?noErr:eventNotHandledErr),"known IDs 1-4 must route and ID 5 must be ignored");Check(SendHotkey(delegate,1,'Nope')==eventNotHandledErr,"foreign hotkey signatures must be ignored");Spin();Check(delegate.captures==1 && delegate.selections==1 && delegate.opens==1,"global hotkey IDs must dispatch to three separate actions exactly once");
     Check(delegate.automaticToggles==1 && !delegate.enabled && delegate.pauseItem.state==NSControlStateValueOff,"Option D routing must disable automatic selection and clear its checkmark");
+    ShortcutDefaults *defaults=ShortcutDefaults.standardUserDefaults;
+    [defaults setBool:YES forKey:@"onlineTranslationAccepted"];
+    Check([[defaults objectForKey:AutomaticSelectionEnabledKey] isEqual:@NO],"pausing must save an explicit off preference");
+    ShortcutDelegateProbe *relaunched=[ShortcutDelegateProbe new];
+    [relaunched restoreAutomaticSelection];
+    Check(!relaunched.enabled && !relaunched.started && !relaunched.selectionTimer,"relaunch while paused must not install selection monitoring");
+    SendHotkey(relaunched,2,'Trns'); SendHotkey(relaunched,1,'Trns'); Spin();
+    Check(relaunched.selections==1 && relaunched.captures==1,"manual selection and capture hotkeys must still dispatch after a paused relaunch");
+    SelectionTrusted=NO;
+    [relaunched toggle:nil];
+    Check(!relaunched.enabled && relaunched.permissionPrompts==1 && [[defaults objectForKey:AutomaticSelectionEnabledKey] isEqual:@NO],"failed permission check must preserve the saved off preference");
+    SelectionTrusted=YES;
+    [defaults setBool:NO forKey:@"onlineTranslationAccepted"];
+    [relaunched toggle:nil];
+    Check(!relaunched.enabled && relaunched.permissionPrompts==1 && [[defaults objectForKey:AutomaticSelectionEnabledKey] isEqual:@NO],"declining online translation must not change the saved preference or open accessibility settings");
+    [defaults setBool:YES forKey:@"onlineTranslationAccepted"];
     Check(SendHotkey(delegate,4,'Trns')==noErr,"automatic hotkey must also work while paused");Spin();
     Check(delegate.automaticToggles==2 && delegate.enabled && delegate.pauseItem.state==NSControlStateValueOn,"second automatic hotkey must restore selection and its checkmark");
+    Check([[defaults objectForKey:AutomaticSelectionEnabledKey] isEqual:@YES],"resuming must save an explicit on preference");
+    SelectionTrusted=NO;
+    [relaunched restoreAutomaticSelection];
+    Check(!relaunched.started && relaunched.permissionPrompts==1 && [[defaults objectForKey:AutomaticSelectionEnabledKey] isEqual:@YES],"startup without accessibility must preserve the saved on preference without prompting");
+    SelectionTrusted=YES;
+    // Use an already-installed listener to exercise activation without observing real applications.
+    relaunched.started=YES;
+    [relaunched restoreAutomaticSelection];
+    Check(relaunched.enabled,"saved on must reactivate selection on relaunch");
+    [defaults removeObjectForKey:AutomaticSelectionEnabledKey]; relaunched.enabled=NO;
+    [defaults setBool:NO forKey:@"onlineTranslationAccepted"];
+    [relaunched restoreAutomaticSelection];
+    Check(!relaunched.enabled,"first launch must wait for consent");
+    [defaults setBool:YES forKey:@"onlineTranslationAccepted"];
+    [relaunched restoreAutomaticSelection];
+    Check(relaunched.enabled && ![defaults objectForKey:AutomaticSelectionEnabledKey],"old and first-time preferences must retain the enabled default after consent");
     delegate.shortcutsSuspended=YES;Check(SendHotkey(delegate,1,'Trns')==noErr,"registered events may arrive while settings suspend dispatch");Spin();Check(delegate.captures==1,"hotkey dispatch must remain suspended while recording settings");delegate.shortcutsSuspended=NO;
     [delegate unregisterShortcutKeys];Check(!ActiveKeys.count,"termination cleanup must release all three bindings");
     puts("PASS: occupied Save rolls back all registrations without persistence; Cancel restores originals; successful Save commits all3 and updates menus.");
     puts("PASS: configured key events avoid cancellation; global IDs1/2/3 route distinctly; unknown/signature/suspended events are ignored.");
+    puts("PASS: automatic selection survives relaunch, keeps manual shortcuts available, and respects accessibility and online consent.");
 }return 0;}

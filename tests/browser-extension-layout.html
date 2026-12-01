@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Translation layout checks</title>
+<style>
+  body { font: 16px/20px Arial, sans-serif; margin: 12px; width: min(420px, 90vw); }
+  article, aside, [role=dialog] { margin-block: 8px; padding: 4px; }
+  p { margin: 0; }
+  .excerpt { overflow: hidden; height: 40px; }
+  .reserved { height: 40px; }
+  .clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+  .panel { display: flex; flex-direction: column; height: 140px; overflow: hidden; }
+  .scroller { min-height: 0; overflow-y: auto; }
+</style>
+<main>
+  <article><div class="excerpt"><p id="fixed">A fixed height excerpt from a published article.</p></div><button>Continue</button></article>
+  <article><section class="excerpt"><div class="clamp"><p id="nested">A short preview inside two constrained containers.</p></div></section><button>Read</button></article>
+  <article><div class="reserved"><p id="reserved">Preview in a fixed-height slot.</p></div><button>Continue</button></article>
+  <aside class="panel"><div class="scroller"><p id="aside">The sidebar contains comments and has its own scroll area.</p><button>Reply</button></div></aside>
+</main>
+<div role="dialog" class="panel"><div class="scroller"><p id="modal">Read this passage in a scrollable dialog.</p><button>Close</button></div></div>
+<pre id="result">RUNNING</pre>
+<script>
+  Object.defineProperty(window, 'Translator', { configurable: true, value: { create: async () => ({
+    destroy() {}, translate: async text => '译：' + text + ' — ' + '长一些的译文。'.repeat(8)
+  }) } });
+  Object.defineProperty(window, 'LanguageDetector', { configurable: true, value: { create: async () => ({
+    destroy() {}, detect: async () => [{ detectedLanguage: 'en', confidence: 1 }]
+  }) } });
+</script>
+<script src="../BrowserExtension/page.js"></script>
+<script>
+(async () => {
+  const failures = [];
+  const scenarios = ['fixed', 'nested', 'reserved', 'aside', 'modal'];
+  const originals = scenarios.map(id => document.getElementById(id).textContent);
+  try {
+    await window.__fanyiBilingualPage.start({scope:'main'});
+    for (const id of scenarios) {
+      const source = document.getElementById(id);
+      const card = source.closest('article,aside,[role=dialog]');
+      const translation = [...card.querySelectorAll('[data-fanyi-translation]')]
+        .find(node => node.textContent.startsWith('译：' + source.firstChild.textContent));
+      if (!translation) { failures.push(id + ': missing translation'); continue; }
+      // Check the last line, including after scrolling it into view.
+      const range = document.createRange();
+      range.selectNodeContents(translation);
+      const rects = [...range.getClientRects()];
+      for (let ancestor = translation.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        const overflowY = getComputedStyle(ancestor).overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll') break;
+        if (['clip','hidden'].includes(overflowY) && rects.some(rect => rect.bottom > ancestor.getBoundingClientRect().bottom + 1)) {
+          failures.push(id + ': lines extend below clipped ancestor');
+          break;
+        }
+      }
+      translation.scrollIntoView({block:'end'});
+      const last = [...range.getClientRects()].at(-1);
+      const x = last.x + Math.min(2, last.width / 2), y = last.y + last.height / 2;
+      if (rects.length < 2 || !translation.contains(document.elementFromPoint(x,y))) failures.push(id + ': final line clipped or covered');
+      const actionTop = card.querySelector('button').getBoundingClientRect().top;
+      if (translation.getBoundingClientRect().bottom > actionTop + 1) failures.push(id + ': translation overlaps control');
+      if (source.firstChild.textContent !== originals[scenarios.indexOf(id)]) failures.push(id + ': source changed');
+    }
+    window.__fanyiBilingualPage.reset();
+    if (document.querySelector('[data-fanyi-translation]') || scenarios.some((id,i) => document.getElementById(id).textContent !== originals[i])) failures.push('reset');
+    document.querySelector('#result').textContent = failures.length ? 'FAIL ' + failures.join(', ') : 'PASS ' + scenarios.join(', ') + ', reset';
+  } catch (error) { document.querySelector('#result').textContent = 'FAIL ' + error.message; }
+})();
+</script>
+</html>

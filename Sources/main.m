@@ -1590,6 +1590,8 @@ static BOOL WasLaunchedAtLogin(NSAppleEventDescriptor *event) {
 - (void)toggle:(id)sender;
 @end
 
+static NSString *const AutomaticSelectionEnabledKey = @"automaticSelectionEnabled";
+
 static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef event, void *context) {
     EventHotKeyID identifier = {0};
     OSStatus status=GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(identifier),NULL,&identifier);
@@ -1618,7 +1620,7 @@ static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef e
     self.shortcuts=YiShortcutsFromPropertyList([defaults objectForKey:@"keyboardShortcuts"]);
     self.targetCode = [defaults stringForKey:@"targetLanguage"] ?: @"zh-CN";
     if (![LanguageName(self.targetCode) length]) self.targetCode = @"zh-CN";
-    self.translator = [Translator new]; self.bubble = [Bubble new]; self.monitors = [NSMutableArray new]; self.enabled = YES; self.compatibilityReader=[CompatibilityReader new];
+    self.translator = [Translator new]; self.bubble = [Bubble new]; self.monitors = [NSMutableArray new]; self.compatibilityReader=[CompatibilityReader new];
     __weak AppDelegate *weakSelf = self;
     self.bubble.targetCode = self.targetCode;
     self.bubble.targetChanged = ^(NSString *code) { [weakSelf changeTarget:code]; };
@@ -1626,7 +1628,6 @@ static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef e
     self.bubble.speechButton.action = @selector(speakText:);
     self.updaterController = [[SPUStandardUpdaterController alloc] initWithStartingUpdater:YES updaterDelegate:nil userDriverDelegate:nil];
     self.status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
-    [self updateStatusIcon];
     NSMenu *menu = [NSMenu new];
     self.summaryItem = [menu addItemWithTitle:@"" action:NULL keyEquivalent:@""];
     NSMenuItem *main = [menu addItemWithTitle:@"打开" action:@selector(showSetup:) keyEquivalent:@""]; main.target = self;
@@ -1662,8 +1663,19 @@ static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef e
     InstallEventHandler(GetEventDispatcherTarget(), &TranslationHotkeyHandler, 1, &eventType, (__bridge void *)self, NULL);
     [self registerShortcutKeys:self.shortcuts strict:NO error:NULL];
     [self updateShortcutMenuItems];
-    if ([defaults boolForKey:@"onlineTranslationAccepted"] && AXIsProcessTrusted()) [self start];
+    id local = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+        return [weakSelf handleLocalEvent:event] ?: event;
+    }];
+    if (local) [self.monitors addObject:local];
+    [self restoreAutomaticSelection];
+    [self updateStatusIcon];
+    [self updatePermission];
     [self finishStartupForLoginLaunch:loginLaunch];
+}
+- (void)restoreAutomaticSelection {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSNumber *saved = [defaults objectForKey:AutomaticSelectionEnabledKey];
+    if ((!saved || saved.boolValue) && [defaults boolForKey:@"onlineTranslationAccepted"]) [self start];
 }
 - (void)finishStartupForLoginLaunch:(BOOL)loginLaunch {
     if (!loginLaunch) [self showSetup:nil];
@@ -2159,14 +2171,11 @@ static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef e
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"]];
 }
 - (void)start {
-    if (self.started) { self.enabled = YES; return; }
     if (!AXIsProcessTrusted() || ![self onlineEnabled]) return;
+    if (self.started) { self.enabled = YES; return; }
     self.started = YES; self.enabled = YES;
     __weak AppDelegate *weakSelf = self;
     id global = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskScrollWheel handler:^(NSEvent *event) { [weakSelf handle:event]; }]; if (global) [self.monitors addObject:global];
-    id local = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-        return [weakSelf handleLocalEvent:event] ?: event;
-    }]; if (local) [self.monitors addObject:local];
     Selection *baseline = ReadSelection(NSEvent.mouseLocation, NSZeroRect); self.lastSelectionKey = baseline ? [NSString stringWithFormat:@"%d:%@",baseline.pid,baseline.text] : @"";
     self.selectionTimer = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
         AppDelegate *self = weakSelf;
@@ -2398,8 +2407,21 @@ static OSStatus TranslationHotkeyHandler(EventHandlerCallRef handler, EventRef e
     [self runTranslation:text anchor:NSZeroRect context:@"input" pid:0];
 }
 - (void)toggle:(id)sender {
-    if (!self.started) { [self start]; if (!self.started) { self.lastStatus = @"请先开启 翻译一下的辅助功能权限。"; [self openPermissions:nil]; } }
-    else { self.enabled = !self.enabled; if (!self.enabled) [self cancel]; }
+    if (self.enabled) {
+        self.enabled = NO;
+        [self cancel];
+    } else {
+        [self start];
+        if (!self.enabled) {
+            if (!AXIsProcessTrusted()) {
+                self.lastStatus = @"请先开启 翻译一下的辅助功能权限。";
+                [self openPermissions:nil];
+            }
+            [self updatePermission];
+            return;
+        }
+    }
+    [NSUserDefaults.standardUserDefaults setBool:self.enabled forKey:AutomaticSelectionEnabledKey];
     [self updateStatusIcon]; [self updatePermission];
 }
 - (void)preview:(id)sender {

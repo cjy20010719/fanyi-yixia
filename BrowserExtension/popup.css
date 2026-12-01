@@ -6,6 +6,8 @@ strong { font-size: 13px; font-weight: 600; }
 header span { margin-left: auto; opacity: .55; font-size: 11px; }
 .options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .detection { margin: 0 0 9px; font-size: 11px; opacity: .65; }
+.appearance { flex-direction: row; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 12px; cursor: pointer; }
+.appearance input { margin: 0; accent-color: Highlight; cursor: pointer; }
 label { display: flex; flex-direction: column; align-items: stretch; gap: 4px; font-size: 11px; }
 select, button { font: inherit; color: inherit; border: 1px solid color-mix(in srgb, CanvasText 17%, transparent); border-radius: 7px; background: color-mix(in srgb, CanvasText 3%, Canvas); }
 select { width: 100%; padding: 4px 7px; font-size: 12px; }
@@ -13,6 +15,7 @@ select { width: 100%; padding: 4px 7px; font-size: 12px; }
 footer { display: flex; gap: 7px; }
 button { flex: 1; padding: 6px 9px; cursor: pointer; }
 #start { background: CanvasText; color: Canvas; border-color: CanvasText; }
+#retry { width: 100%; margin-bottom: 7px; }
 button:disabled { opacity: .4; cursor: default; }
 .shortcut { display: block; width: 100%; margin-top: 8px; padding: 2px 0; border: 0; background: transparent; font-size: 11px; opacity: .65; }
 .shortcut:hover { opacity: 1; }

@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "翻译一下 · 网页双语",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "自动识别网页语言，保留原文并显示双语译文。使用 Chrome 本地翻译。",
   "minimum_chrome_version": "138",
-  "permissions": ["activeTab", "scripting"],
+  "permissions": ["activeTab", "scripting", "storage"],
   "background": {"service_worker":"background.js"},
   "commands": {
     "toggle-translation": {

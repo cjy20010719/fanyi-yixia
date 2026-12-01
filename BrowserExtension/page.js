@@ -1,6 +1,6 @@
 (() => {
   const instanceKey = "__fanyiBilingualPage";
-  const apiVersion = 8;
+  const apiVersion = 13;
   if (globalThis[instanceKey]?.version === apiVersion) return;
   // Chrome can retain old content-script tasks across an extension reload while replacing
   // their isolated global object. A document event reaches those tasks so they can abort.
@@ -36,13 +36,15 @@
   let cache = new Map();
   let settings;
   let queue = [];
-  let processing = false;
-  let failed = new Map();
+  let processing;
+  let retryAction;
+  const failed = new Map();
   const skipped = new Map();
   const pendingLanguages = new Set();
   const unavailableLanguages = new Set();
   const detectionCache = new Map();
   let detector;
+  let detectorInterrupted = false;
 
   function codeFor(tag = "") {
     const parts = tag.toLowerCase().split("-");
@@ -110,7 +112,7 @@
   }
   const pageCode = codeFor(document.documentElement.lang);
   const state = {
-    targetLanguage: "zh", scope: "main",
+    targetLanguage: "zh", scope: "main", underline: true,
     message: supported ? "本机翻译 · 首次使用需准备语言包" : "此页无法使用本地翻译，请更新 Chrome 并在 HTTPS 网页重试。"
   };
 
@@ -169,9 +171,18 @@
     const roots = [...new Set([...bases.filter(Boolean), ...visibleOverlays])].filter((root, index, all) =>
       !all.some((other, otherIndex) => index !== otherIndex && other.contains(root)));
     const current = [];
-    for (const entries of [skipped, failed]) {
-      for (const key of entries.keys()) if (key instanceof Node && !key.isConnected) entries.delete(key);
+    const visibleFailures = new Set();
+    function alreadyHandled(key, text) {
+      if (skipped.get(key) === text) return true;
+      skipped.delete(key);
+      if (failed.get(key)?.text === text) {
+        visibleFailures.add(key);
+        return true;
+      }
+      failed.delete(key);
+      return false;
     }
+    for (const key of skipped.keys()) if (!key.isConnected) skipped.delete(key);
     for (const [element, value] of translations) {
       if (!element.isConnected || !value.node.isConnected || !isReadingBlock(element) || originalText(element) !== value.text) {
         value.node.remove(); translations.delete(element);
@@ -187,6 +198,7 @@
       value.nodes.map(({ node }) => node.parentElement?.closest(blockSelector))));
     const candidates = [...new Set(roots.flatMap(root =>
       [...(root.matches(blockSelector) ? [root] : []), ...root.querySelectorAll(blockSelector)]))];
+    const dualTargets = new Set();
     for (const element of candidates) {
       let text;
       const sourceText = () => text ??= originalText(element);
@@ -200,13 +212,13 @@
       if (!/\p{L}/u.test(text) || /^@[\w.-]+$/.test(text)) continue;
       // Metadata is always replaced in place, so dates/counters do not gain an extra row.
       if (localizeMetadata(text)) continue;
+      dualTargets.add(element);
       const old = translations.get(element);
       if (old && old.text === text && old.node.isConnected) continue;
       old?.node.remove();
       translations.delete(element);
-      if (!wasFailed(element, text)) current.push({ element, text });
+      if (!alreadyHandled(element, text)) current.push({ element, text });
     }
-    const dualTargets = new Set([...translations.keys(), ...current.map(item => item.element)]);
     const groups = new Map();
     const range = document.createRange();
     for (const root of roots) {
@@ -236,30 +248,36 @@
     }
     for (const item of groups.values()) {
       item.text = item.text.trim();
-      if (item.text && !inlineTranslations.has(item.key) && !wasFailed(item.key, item.text)) current.push(item);
+      if (item.text && !inlineTranslations.has(item.key) && !alreadyHandled(item.key, item.text)) current.push(item);
     }
+    for (const key of failed.keys()) if (!visibleFailures.has(key)) failed.delete(key);
     return current.sort((a, b) => {
       const visible = el => { const rect = el.getBoundingClientRect(); return rect.top < innerHeight && rect.bottom > 0; };
       return Number(visible(b.element)) - Number(visible(a.element));
     });
   }
 
-  function wasFailed(key, text) {
-    if (skipped.get(key) === text) return true;
-    skipped.delete(key);
-    if (!failed.has(key)) return false;
-    if (failed.get(key) === text) return true;
-    // Virtualized feeds reuse a container for a completely different post.
-    failed.delete(key);
-    return false;
+  function failureCounts() {
+    const counts = { detection: 0, preparation: 0, unsupported: 0, engine: 0, interrupted: 0 };
+    for (const { reason } of failed.values()) counts[reason]++;
+    return counts;
+  }
+
+  function translationCount() {
+    return translations.size + [...inlineTranslations.values()].filter(value => value.changed).length;
   }
 
   function updateStatus() {
-    if (failed.has("service")) return;
-    const count = translations.size + [...inlineTranslations.values()].filter(value => value.changed).length;
-    state.message = count || failed.size
-      ? `已翻译 ${count} 处${failed.size ? `，${failed.size} 处暂未完成${pendingLanguages.size ? "（点击继续准备语言包）" : "（本机暂不支持该语种或翻译失败）"}` : ""}。滚动可继续阅读。`
-      : "未找到需要翻译的段落；可收起译文后试试「整个页面」。";
+    const count = translationCount();
+    if (!failed.size) {
+      state.message = count ? `已翻译 ${count} 处。滚动可继续阅读。` : "未找到需要翻译的段落。可收起译文后试试「整个页面」。";
+      return;
+    }
+    const counts = failureCounts();
+    const labels = { detection: "未识别出语种", preparation: "需准备语言包", unsupported: "本机不支持该语种",
+      engine: "翻译失败", interrupted: "翻译中断" };
+    const details = Object.entries(counts).filter(([, n]) => n).map(([reason, n]) => `${n} 处${labels[reason]}`);
+    state.message = `已翻译 ${count} 处，${failed.size} 处暂未完成（${details.join("，")}）。`;
   }
 
   function setText(node, value) {
@@ -302,7 +320,11 @@
     for (const property of ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight", "color", "letterSpacing", "textAlign"]) {
       node.style[property] = style[property];
     }
-    Object.assign(node.style, { display: "block", marginBlockStart: "0.35em", whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
+    Object.assign(node.style, {
+      display: "block", marginBlockStart: "0.35em", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
+      textDecorationLine: state.underline ? "underline" : "none",
+      textDecorationThickness: "1px", textUnderlineOffset: "0.16em"
+    });
     const nested = [...element.children].find(child => child.matches("ul,ol,p,blockquote"));
     if (element.matches(readingSelector)) {
       const expander = element.closest("ytd-text-inline-expander,ytd-expander");
@@ -312,11 +334,16 @@
       if (element.matches(proseSelector) || text.length >= 80) {
         for (let container = element; container && container !== document.body; container = container.parentElement) {
           // Never carry a paragraph's translation beyond its post/card or interactive boundary.
-          if (container !== element && container.matches("article,[role=article],main,[role=main],[data-testid=cellInnerDiv],a,[role=link]")) break;
+          if (container !== element && container.matches("article,[role=article],main,[role=main],aside,dialog,[role=dialog],[aria-modal=true],[data-testid=cellInnerDiv],a,[role=link]")) break;
           const layout = getComputedStyle(container);
           if (container !== element && /^(auto|scroll)$/.test(layout.overflowY)) break;
-          if (parseInt(layout.webkitLineClamp, 10) > 0 || (/^(hidden|clip)$/.test(layout.overflowY) &&
-              layout.maxHeight !== "none")) { clipping = container; break; }
+          const boundedHeight = layout.maxHeight !== "none" || container.computedStyleMap().get("height").toString() !== "auto";
+          const reservedExcerpt = boundedHeight && layout.overflowY === "visible" && (container === element ||
+            (container.childElementCount === 1 && container.textContent.trim() === text));
+          if (reservedExcerpt || parseInt(layout.webkitLineClamp, 10) > 0 || (boundedHeight && /^(hidden|clip)$/.test(layout.overflowY))) {
+            // Even with visible overflow, writing past a reserved excerpt slot can cover the next button.
+            clipping = container;
+          }
         }
       }
       if (clipping) clipping.after(node);
@@ -326,30 +353,76 @@
     translations.set(element, { node, text });
   }
 
-  async function sourceFor(text, element) {
-    if (detectionCache.has(text)) return detectionCache.get(text);
-    const hint = codeFor(element.closest("[lang]")?.lang || "");
-    let best;
-    try { [best] = await detector.detect(text.slice(0, 4000)); }
-    catch (error) {
-      if (active?.signal.aborted || error.name === "AbortError") throw error;
-      // Chrome can fail on an individual snippet; script cues and page language remain useful.
+  function setUnderline(enabled) {
+    const underline = enabled !== false;
+    if (state.underline === underline) return;
+    state.underline = underline;
+    for (const { node } of translations.values()) {
+      node.style.textDecorationLine = state.underline ? "underline" : "none";
     }
-    let language = best?.confidence >= 0.5 ? codeFor(best.detectedLanguage) : "";
+  }
+
+  async function detectLanguages(text) {
+    if (detectionCache.has(text)) return detectionCache.get(text);
+    const session = active;
+    let candidates;
+    try { candidates = await detector.detect(text.slice(0, 4000)); }
+    catch (error) {
+      if (session.signal.aborted) throw error;
+      if (["AbortError", "InvalidStateError"].includes(error.name)) {
+        detectorInterrupted = true;
+        throw error;
+      }
+      return null;
+    }
+    if (active === session) {
+      detectionCache.set(text, candidates);
+      if (detectionCache.size > 200) detectionCache.delete(detectionCache.keys().next().value);
+    }
+    return candidates;
+  }
+
+  // Only used for ambiguous comments. Compare the model's guesses to the actual writing system.
+  function matchesCommentScript(language, text) {
+    if (!languages.includes(language)) return false;
+    const script = new Intl.Locale(language).maximize().script;
+    // Combined CJK script codes are handled by the script cues in sourceFor.
+    if (["Hans", "Hant", "Jpan", "Kore"].includes(script)) return false;
+    return new RegExp(`\\p{Script=${script}}`, "u").test(text);
+  }
+
+  async function sourceFor(text, element) {
+    const hint = codeFor(element.closest("[lang]")?.lang || "");
+    const candidates = await detectLanguages(text);
+    if (!candidates) return "und";
+    const best = candidates[0];
+    const detected = codeFor(best?.detectedLanguage);
+    let language = best?.confidence >= 0.5 && detected !== "und" ? detected : "";
     // Script cues are more reliable than page language for short mixed-language comments.
     if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) language = "ja";
     else if (/\p{Script=Hangul}/u.test(text)) language = "ko";
     else if (!language && /\p{Script=Han}/u.test(text)) language = hint === "zh-Hant" ? hint : "zh";
     if (language === "zh" && hint === "zh-Hant") language = hint;
+    if (!language && element.matches(commentSelector)) {
+      const taggedText = element.querySelector("[lang]");
+      const declared = codeFor(element.lang || (taggedText?.textContent.trim() === text ? taggedText.lang : ""));
+      if (matchesCommentScript(declared, text)) return declared;
+      for (const candidate of candidates) {
+        const guess = codeFor(candidate.detectedLanguage);
+        if (candidate.confidence > 0 && matchesCommentScript(guess, text)) return guess;
+      }
+      if (matchesCommentScript(hint, text)) return hint;
+      // A Chinese UI is not a source-language hint for a Latin-script comment.
+      if (/\p{Script=Latin}/u.test(text)) return "en";
+      return "und";
+    }
     if (!language) language = languages.includes(hint) ? hint : languages.includes(pageCode) ? pageCode : "en";
-    detectionCache.set(text, language);
-    if (detectionCache.size > 200) detectionCache.delete(detectionCache.keys().next().value);
     return language;
   }
 
-  async function prepareLanguage(sourceLanguage, session) {
+  async function prepareLanguage(sourceLanguage, session, fromGesture = false) {
     if (sessionTranslators.has(sourceLanguage)) return sessionTranslators.get(sourceLanguage);
-    if (pendingLanguages.has(sourceLanguage) || unavailableLanguages.has(sourceLanguage)) return null;
+    if ((!fromGesture && pendingLanguages.has(sourceLanguage)) || unavailableLanguages.has(sourceLanguage)) return null;
     try {
       const translator = await Translator.create({
         sourceLanguage, targetLanguage: settings.targetLanguage, signal: session.signal,
@@ -360,24 +433,47 @@
         }
       });
       if (active !== session) { translator.destroy(); return null; }
+      pendingLanguages.delete(sourceLanguage);
       sessionTranslators.set(sourceLanguage, translator);
       return translator;
     } catch (error) {
       if (active !== session) return null;
-      if (error.name === "NotSupportedError") unavailableLanguages.add(sourceLanguage);
-      else pendingLanguages.add(sourceLanguage);
+      if (error.name === "NotSupportedError") {
+        pendingLanguages.delete(sourceLanguage);
+        unavailableLanguages.add(sourceLanguage);
+      } else if (["NotAllowedError", "NetworkError"].includes(error.name)) {
+        pendingLanguages.add(sourceLanguage);
+      } else {
+        pendingLanguages.delete(sourceLanguage);
+      }
       return null;
     }
   }
 
-  async function process(session) {
-    if (processing || active !== session) return;
-    processing = true;
+  function translatorFailure(sourceLanguage) {
+    if (unavailableLanguages.has(sourceLanguage)) return "unsupported";
+    return pendingLanguages.has(sourceLanguage) ? "preparation" : "engine";
+  }
+
+  function process(session) {
+    if (active !== session) return;
+    if (!processing) {
+      processing = processQueue(session).finally(() => {
+        if (active === session) processing = undefined;
+      });
+    }
+    return processing;
+  }
+
+  async function processQueue(session) {
+    let item;
     try {
       while (queue.length && active === session) {
-        const item = queue.shift();
+        item = queue.shift();
         const { element, text } = item;
-        if (!currentItem(item) || (item.mode === "inline" ? inlineTranslations.has(item.key) : translations.get(element)?.text === text)) continue;
+        const itemKey = item.key || element;
+        if (!currentItem(item) || failed.get(itemKey)?.text === text || skipped.get(itemKey) === text ||
+            (item.mode === "inline" ? inlineTranslations.has(item.key) : translations.get(element)?.text === text)) continue;
         const metadata = localizeMetadata(text);
         if (metadata) {
           if (item.mode === "inline") showInline(item, metadata);
@@ -387,22 +483,33 @@
         }
         const sourceLanguage = await sourceFor(text, element);
         if (active !== session) break;
+        if (sourceLanguage === "und") {
+          failed.set(itemKey, { text, reason: "detection" });
+          updateStatus();
+          continue;
+        }
         if (!sourceLanguage || sourceLanguage === settings.targetLanguage) {
-          skipped.set(item.key || element, text);
+          skipped.set(itemKey, text);
           continue;
         }
         let translator = sessionTranslators.get(sourceLanguage);
         if (!translator) {
           translator = await prepareLanguage(sourceLanguage, session);
           if (active !== session) break;
-          if (!translator) { failed.set(item.key || element, text); updateStatus(); continue; }
+          if (!translator) {
+            failed.set(itemKey, { text, reason: translatorFailure(sourceLanguage), sourceLanguage });
+            updateStatus();
+            continue;
+          }
         }
         const key = sourceLanguage + "\n" + settings.targetLanguage + "\n" + text;
         let result = cache.get(key);
         if (!result) {
+          let reason = "engine";
           try { result = (await translator.translate(text, { signal: session.signal })).trim(); }
           catch (error) {
             if (session.signal.aborted) break;
+            if (error.name === "NotSupportedError") reason = "unsupported";
             // A transient local-engine failure must not abandon every later paragraph.
             if (["UnknownError", "InvalidStateError"].includes(error.name)) {
               translator.destroy();
@@ -411,12 +518,16 @@
               if (active !== session) break;
               if (translator) {
                 try { result = (await translator.translate(text, { signal: session.signal })).trim(); }
-                catch { /* Leave this source intact and continue with the rest of the page. */ }
-              }
+                catch (retryError) { if (retryError.name === "NotSupportedError") reason = "unsupported"; }
+              } else reason = translatorFailure(sourceLanguage);
             }
-            if (!result) { failed.set(item.key || element, text); updateStatus(); continue; }
           }
           if (active !== session) break;
+          if (!result) {
+            failed.set(itemKey, { text, reason, sourceLanguage });
+            updateStatus();
+            continue;
+          }
           cache.set(key, result);
           if (cache.size > 200) cache.delete(cache.keys().next().value);
         }
@@ -424,16 +535,20 @@
         if (currentItem(item) && result) {
           if (item.mode === "inline") showInline(item, result);
           else if (result !== text) showTranslation(element, text, result);
+          else skipped.set(itemKey, text);
         }
         updateStatus();
       }
     } catch {
       if (active === session) {
-        failed.set("service", "interrupted");
-        state.message = "本地翻译中断，请收起译文后重试。";
+        for (const entry of [item, ...queue]) {
+          const key = entry.key || entry.element;
+          if (!failed.has(key)) failed.set(key, { text: entry.text, reason: "interrupted" });
+        }
+        queue = [];
       }
     } finally {
-      if (active === session) processing = false;
+      if (active === session) updateStatus();
     }
   }
 
@@ -458,6 +573,7 @@
     sessionTranslators = new Map();
     detector?.destroy();
     detector = undefined;
+    detectorInterrupted = false;
     for (const { node } of translations.values()) node.remove();
     translations.clear();
     for (const value of inlineTranslations.values()) restoreInline(value);
@@ -469,21 +585,57 @@
     unavailableLanguages.clear();
     detectionCache.clear();
     queue = [];
-    processing = false;
+    processing = undefined;
+    retryAction = undefined;
     state.message = "译文已收起。";
+  }
+
+  async function retryFailures(preparePacks = false) {
+    const session = active;
+    if (!session || retryAction) return;
+    const selected = [...failed].filter(([, entry]) =>
+      entry.reason !== "unsupported" && (entry.reason === "preparation") === preparePacks);
+    if (!selected.length) return;
+    retryAction = preparePacks ? "preparation" : "retry";
+    try {
+      if (preparePacks) {
+        // Request every missing pair inside the click gesture, before waiting for any other work.
+        const sources = new Set(selected.map(([, entry]) => entry.sourceLanguage));
+        await Promise.all([...sources].map(source => prepareLanguage(source, session, true)));
+      } else if (detectorInterrupted) {
+        // A disconnected detector must be replaced while the retry click still grants activation.
+        let replacement;
+        try { replacement = await LanguageDetector.create({ signal: session.signal }); }
+        catch { return; }
+        if (active !== session) { replacement.destroy(); return; }
+        detector.destroy();
+        detector = replacement;
+        detectorInterrupted = false;
+      }
+      if (processing) await processing;
+      if (active !== session) return;
+      for (const [key, entry] of selected) {
+        if (failed.get(key) !== entry) continue;
+        if (preparePacks && !sessionTranslators.has(entry.sourceLanguage)) {
+          entry.reason = translatorFailure(entry.sourceLanguage);
+          continue;
+        }
+        failed.delete(key);
+        if (entry.reason === "detection") detectionCache.delete(entry.text);
+      }
+      queue = scan();
+      await process(session);
+    } finally {
+      if (active === session) {
+        retryAction = undefined;
+        updateStatus();
+      }
+    }
   }
 
   async function startTranslation(options = {}) {
     if (!supported) return;
-    if (active) {
-      const session = active;
-      const sources = [...pendingLanguages];
-      pendingLanguages.clear();
-      // Start all requested downloads within this new user gesture.
-      await Promise.all(sources.map(source => prepareLanguage(source, session)));
-      if (active === session) { failed.clear(); scheduleScan(session); }
-      return;
-    }
+    if (active) return retryFailures(true);
     const session = new AbortController();
     active = session;
     settings = { targetLanguage: languages.includes(options.targetLanguage) ? options.targetLanguage : state.targetLanguage,
@@ -509,8 +661,10 @@
           const parent = record.target.nodeType === Node.TEXT_NODE ? record.target.parentElement : record.target;
           if (!parent) return true;
           if (parent.closest?.(`[${marker}]`)) return false;
+          // A pre-rendered accordion or tab panel can become readable without adding any nodes.
+          if (record.type === "attributes" && ["hidden", "aria-hidden", "open"].includes(record.attributeName)) return true;
           if (record.type === "attributes") return Boolean(parent.closest?.(overlaySelector) || parent.querySelector?.(overlaySelector) ||
-            parent.matches?.("main,[role=main],article,[role=article],[data-testid=tweetText]") || parent.querySelector?.("main,[role=main],article,[role=article]"));
+            parent.matches?.("main,[role=main],article,[role=article],[role=tabpanel],[data-testid=tweetText]") || parent.querySelector?.("main,[role=main],article,[role=article]"));
           if (record.type === "characterData") return ownTextChanges.get(record.target) !== record.target.nodeValue;
           return [...record.addedNodes, ...record.removedNodes].some(node =>
             !(node.nodeType === Node.ELEMENT_NODE && node.hasAttribute(marker)));
@@ -535,7 +689,29 @@
     version: apiVersion,
     start: startTranslation,
     reset: resetPage,
-    getState: () => ({ ...state, supported, active: Boolean(active), needsPreparation: pendingLanguages.size > 0, count: translations.size + [...inlineTranslations.values()].filter(value => value.changed).length })
+    retryFailed: () => retryFailures(),
+    setUnderline,
+    getState() {
+      const counts = failureCounts();
+      return { ...state, supported, active: Boolean(active), needsPreparation: counts.preparation > 0,
+        retryableCount: counts.detection + counts.engine + counts.interrupted, retrying: Boolean(retryAction),
+        preparing: retryAction === "preparation", count: translationCount() };
+    }
   };
-  document.addEventListener("fanyi-bilingual-stop", resetPage, { once: true });
+  const storage = globalThis.chrome?.storage;
+  let receivedUnderlineChange = false;
+  const appearanceChanged = (changes, areaName) => {
+    if (areaName !== "local" || !changes.underline) return;
+    receivedUnderlineChange = true;
+    setUnderline(changes.underline.newValue);
+  };
+  storage?.onChanged.addListener(appearanceChanged);
+  document.addEventListener("fanyi-bilingual-stop", () => {
+    resetPage();
+    storage?.onChanged.removeListener(appearanceChanged);
+  }, { once: true });
+  // Finish the first injection with the saved appearance. A newer change event takes precedence.
+  return storage?.local.get({ underline: true }).then(({ underline }) => {
+    if (!receivedUnderlineChange) setUnderline(underline);
+  });
 })();

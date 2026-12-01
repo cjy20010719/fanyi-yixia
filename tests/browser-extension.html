@@ -71,12 +71,19 @@
       assert(document.querySelector("h1 [data-fanyi-translation]").textContent === "译：Article heading", "hidden heading text excluded");
       assert(document.querySelector("#paragraph [data-fanyi-translation]").textContent === "译：Read the original link and use Translator.create().", "paragraph retains inline links and code");
       assert(document.querySelector("#paragraph a").textContent === "the original link", "original link preserved");
+      const paragraphTranslation = document.querySelector('#paragraph [data-fanyi-translation]');
+      assert(api.getState().underline && paragraphTranslation.style.textDecorationLine === 'underline', 'translated paragraphs start with underlines enabled');
+      api.setUnderline(false);
+      assert(!api.getState().underline && paragraphTranslation.style.textDecorationLine === 'none' && paragraphTranslation.isConnected, 'underlines can be disabled immediately without replacing translated text');
       assert(document.querySelector("#break span").textContent === "译：First line\nSecond line", "source line break preserved");
       assert(document.querySelector("#list").children[0].hasAttribute("data-fanyi-translation"), "list translation precedes nested list");
       assert(document.querySelector("#note span").textContent === "译：Keep this note beside its original paragraph.", "callout remains in its own location");
       const extra = document.createElement("p"); extra.textContent = "Loaded later"; document.querySelector("main").append(extra);
       await wait(650);
       assert(extra.querySelector("span")?.textContent === "译：Loaded later", "new content translated after popup closes");
+      assert(extra.querySelector('span').style.textDecorationLine === 'none', 'later translations use the selected underline appearance');
+      api.setUnderline(true);
+      assert(paragraphTranslation.style.textDecorationLine === 'underline' && extra.querySelector('span').style.textDecorationLine === 'underline', 'enabling underlines updates every existing translation');
       extra.firstChild.nodeValue = "Updated paragraph"; await wait(650);
       assert(extra.querySelectorAll("span").length === 1 && extra.querySelector("span").textContent === "译：Updated paragraph", "changed source replaces old translation");
       controls.querySelector("a div").firstChild.nodeValue = "New community"; await wait(650);
@@ -106,6 +113,15 @@
       const recycled = document.createElement('article');recycled.style.display='none';recycled.innerHTML='<p>Hidden feed row becomes visible.</p>';feed.append(recycled);await wait(650);
       recycled.style.display='block';await wait(650);
       assert(recycled.querySelector('p span')?.textContent === '译：Hidden feed row becomes visible.', "existing feed row translated when made visible");
+      const tabPanel = document.createElement('section');
+      tabPanel.hidden = true;
+      tabPanel.innerHTML = '<p>Existing tab content.</p>';
+      feed.append(tabPanel);
+      await wait(650);
+      assert(!tabPanel.querySelector('[data-fanyi-translation]'), 'hidden tab content is left alone');
+      tabPanel.hidden = false;
+      await wait(650);
+      assert(tabPanel.querySelector('p [data-fanyi-translation]')?.textContent === '译：Existing tab content.', 'revealing a pre-rendered panel translates its text without adding new source nodes');
       api.reset();
       assert(document.querySelector('#quote-author').textContent === 'Ron Baron' && !feed.querySelector('[data-fanyi-translation]'), "feed and quoted-card originals restored");
       feed.remove();
@@ -159,6 +175,26 @@
       const pairs=[];
       Translator.create=async ({sourceLanguage,targetLanguage})=>({destroy(){},translate:async text=>{pairs.push([sourceLanguage,targetLanguage,text]);return '译：'+text;}});
       const defaultDetectorCreate=LanguageDetector.create;
+      const weakComments = document.createElement('section');
+      weakComments.lang = 'zh-CN';
+      weakComments.innerHTML = [
+        '<span data-e2e="comment-level-1">bu gerçek mi</span>',
+        '<span data-e2e="comment-level-2">nice!</span>',
+        '<span data-e2e="comment-level-1" lang="fr">chat</span>',
+        '<span data-e2e="comment-level-1"><span lang="en">chat</span></span>',
+        '<span data-e2e="comment-level-1">真的吗</span>'
+      ].map(comment => '<div>' + comment + '</div>').join('');
+      LanguageDetector.create = async () => ({ destroy() {}, detect: async text => {
+        if (text === 'bu gerçek mi') return [{detectedLanguage:'und', confidence:0.55}, {detectedLanguage:'tr', confidence:0.34}];
+        return [{detectedLanguage:'und', confidence:1}];
+      } });
+      document.querySelector('main').append(weakComments);
+      await api.start({targetLanguage:'zh'});
+      const usedSource = (text, language) => pairs.some(([source, target, input]) => source === language && target === 'zh' && input === text);
+      assert(usedSource('bu gerçek mi','tr') && usedSource('nice!','en'), 'uncertain Turkish and English comments translated on a Chinese interface');
+      assert(usedSource('chat','fr') && usedSource('chat','en'), 'identical comments honor distinct local language tags despite shared detection results');
+      assert(!weakComments.lastElementChild.querySelector('[data-fanyi-translation]') && !pairs.some(pair => pair[2] === '真的吗'), 'Chinese short comment stays in Chinese on uncertain detection');
+      api.reset(); weakComments.remove(); pairs.length=0;
       LanguageDetector.create=async()=>({destroy(){},detect:async text=>[{detectedLanguage:text.includes('Bonjour')?'fr':text.includes('Hola')?'es':text.includes('Merhaba')?'tr':/\p{Script=Han}/u.test(text)?'zh':'en',confidence:0.99}]});
       const mixed=document.createElement('section');mixed.lang='zh';mixed.innerHTML='<p>Bonjour, bienvenue dans notre communauté.</p><p>Hola, esta explicación es muy interesante.</p><p>Merhaba, bu açıklama çok güzel.</p><p>この説明はとてもわかりやすいです。</p><p>이 설명은 정말 이해하기 쉬워요.</p><p>这段中文保持原样。</p>';
       document.querySelector('main').append(mixed);
@@ -227,6 +263,77 @@
       assert(api.getState().message.includes('暂未完成'), 'individual failure remains visible in popup state');
       api.reset();
       faults.remove();
+
+      const retryCases = document.createElement('section');
+      retryCases.innerHTML = '<p id="good">Already translated.</p><p id="temporary">Temporary outage.</p>' +
+        '<button id="empty">Empty output</button><p id="unsupported">Servicio no disponible.</p>' +
+        '<p id="pack">Bonjour tout le monde.</p><div><span data-e2e="comment-level-2">γεια</span></div>';
+      document.querySelector('main').append(retryCases);
+      let serviceOnline = false, packAvailable = false, detectionCalls = 0, unsupportedAttempts = 0;
+      const attempts = new Map();
+      LanguageDetector.create = async () => ({ destroy() {}, detect: async text => {
+        if (text === 'γεια') {
+          detectionCalls++;
+          return serviceOnline ? [{detectedLanguage:'el', confidence:1}] : [];
+        }
+        const code = text.startsWith('Bonjour') ? 'fr' : text.startsWith('Servicio') ? 'es' : 'en';
+        return [{detectedLanguage:code, confidence:1}];
+      } });
+      Translator.create = async ({sourceLanguage}) => {
+        if (sourceLanguage === 'es') { unsupportedAttempts++; throw new DOMException('unsupported', 'NotSupportedError'); }
+        if (sourceLanguage === 'fr' && !packAvailable) throw new DOMException('download', 'NotAllowedError');
+        return { destroy() {}, translate: async text => {
+          attempts.set(text, (attempts.get(text) || 0) + 1);
+          if (text === 'Temporary outage.' && !serviceOnline) throw Error('offline');
+          if (text === 'Empty output' && !serviceOnline) return ' ';
+          return '译：' + text;
+        } };
+      };
+      await api.start({targetLanguage:'zh', scope:'all'});
+      const stableNode = retryCases.querySelector('#good [data-fanyi-translation]');
+      assert(stableNode && attempts.get('Already translated.') === 1, 'successful paragraph translated once before retry');
+      assert(api.getState().retryableCount === 3 && api.getState().needsPreparation, 'manual retry counts recognition, empty output and transient failures separately from language packs and unsupported languages');
+      packAvailable = true;
+      await api.start();
+      await wait(650);
+      assert(retryCases.querySelector('#pack [data-fanyi-translation]') && api.getState().retryableCount === 3 &&
+        attempts.get('Temporary outage.') === 1, 'preparing a language pack does not retry unrelated failures');
+      serviceOnline = true;
+      await Promise.all([api.retryFailed(), api.retryFailed()]);
+      await wait(650);
+      assert(retryCases.querySelector('#temporary [data-fanyi-translation]')?.textContent === '译：Temporary outage.' &&
+        retryCases.querySelector('#empty').textContent === '译：Empty output', 'retries both failed paragraph and compact inline label');
+      assert(detectionCalls === 2 && retryCases.querySelector('[data-e2e]').nextElementSibling?.textContent === '译：γεια', 'recognition retry detects the failed comment again');
+      assert(attempts.get('Temporary outage.') === 2 && attempts.get('Empty output') === 2 && unsupportedAttempts === 1,
+        'double retry does not repeat engine calls or unsupported language attempts');
+      assert(api.getState().retryableCount === 0 && !api.getState().needsPreparation &&
+        retryCases.querySelector('#unsupported').textContent === 'Servicio no disponible.', 'permanently unsupported text stays original after retry');
+      assert(retryCases.querySelector('#good [data-fanyi-translation]') === stableNode && attempts.get('Already translated.') === 1 &&
+        attempts.get('Bonjour tout le monde.') === 1, 'retry preserves successful DOM nodes and does not translate prepared items again');
+      api.reset();
+      retryCases.remove();
+
+      const interrupted = document.createElement('section');
+      interrupted.innerHTML = '<p>Keep this translation in place.</p><p>Reconnect the detector.</p><p>Resume the queue.</p>';
+      document.querySelector('main').append(interrupted);
+      let detectorsCreated = 0;
+      LanguageDetector.create = async () => {
+        const first = ++detectorsCreated === 1;
+        return { destroy() {}, detect: async text => {
+          if (first && text === 'Reconnect the detector.') throw new DOMException('disconnected', 'InvalidStateError');
+          return [{detectedLanguage:'en', confidence:1}];
+        } };
+      };
+      Translator.create = defaultCreate;
+      await api.start({targetLanguage:'zh', scope:'main'});
+      const beforeReconnect = interrupted.querySelector('[data-fanyi-translation]');
+      assert(beforeReconnect && api.getState().retryableCount >= 2, 'interrupted detector leaves remaining passages available for retry');
+      await api.retryFailed();
+      assert(detectorsCreated === 2 && interrupted.querySelectorAll('[data-fanyi-translation]').length === 3 &&
+        interrupted.querySelector('[data-fanyi-translation]') === beforeReconnect, 'reconnecting the detector resumes the interrupted queue in place');
+      api.reset();
+      interrupted.remove();
+      LanguageDetector.create=defaultDetectorCreate;
       Translator.create=defaultCreate;
       await api.start({targetLanguage:'zh'});
       delete window.__fanyiBilingualPage;
